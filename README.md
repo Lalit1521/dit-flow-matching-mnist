@@ -2,7 +2,12 @@
 
 A class-conditional **Diffusion Transformer (DiT)** built from scratch in PyTorch and trained from scratch on MNIST using **flow matching** with **classifier-free guidance (CFG)**.
 
-Everything lives in a single notebook: [`DiT_transformer.ipynb`](DiT_transformer.ipynb). It contains the probability path, the ODE/SDE simulators, the training loop and the transformer itself (attention, adaLN-style conditioning, patchify and unpatchify). It uses no pretrained weights and no `diffusers` or `timm` components.
+The project comes in two forms:
+
+- **Python scripts** (`train.py`, `sample.py`) that train the model, save the weights and generate digits from the command line.
+- **A notebook** ([`DiT_transformer.ipynb`](DiT_transformer.ipynb)) that builds everything up step by step: the probability path, the ODE/SDE simulators, a 2-D toy experiment, and then the transformer.
+
+No pretrained weights and no `diffusers` or `timm` components are used.
 
 ---
 
@@ -83,23 +88,25 @@ Because the gates start at zero, every block begins as the identity, which keeps
 | Classes | 10 digits + 1 null (CFG) |
 | Parameters | ~21.5 M (≈ 82 MiB fp32) |
 | Optimiser | AdamW, lr 4e-4, weight decay 1e-4, 500-step linear warm-up |
+| Precision | bf16 autocast on CUDA (`train.py`) |
 | Batch size | 256 |
 | Training steps | 20,000 (checkpoint every 1,000) |
 | CFG label-drop prob. | 0.35 |
 
 ---
 
-## Notebook layout
+## Repository layout
 
-| Section | Contents |
-|---|---|
-| Distributions | `Sampleable`, `IsotropicGaussian`, `GMM`, `MNISTSampler` |
-| Probability paths | `ConditionalProbabilityPath`, `GaussianConditionalProbabilityPath`, `LinearAlpha`, `LinearBeta` |
-| Dynamics & sampling | `ODE`, `SDE`, `EulerSimulator`, `EulerMaruyamaSimulator`, `CFGVectorFieldODE` |
-| Training | `Trainer` (AdamW + warm-up + checkpointing), `CFGTrainer`, `MNISTCFGTrainer` |
-| Toy experiment | `MLPConditionalVectorField` on a 3-mode 2-D GMM |
-| DiT | `FourierEncoder`, `Patchifier`, `MHA`, `DiffusionTransformerLayer`, `DiffusionTransformer`, `Depatchifier`, `DiffusionTransformerFlowModel` |
-| Visualisation | `visualize_output` for sample grids at several guidance scales |
+```
+├── model.py              # DiT: Fourier time embedding, patchifier, MHA, adaLN-Zero blocks, depatchifier
+├── flow.py               # MNIST loading, flow-matching loss, CFG Euler sampler
+├── train.py              # training script → checkpoints/*.pt
+├── sample.py             # inference script → samples.png
+├── DiT_transformer.ipynb # step-by-step notebook (toy 2-D experiment + DiT on MNIST)
+└── requirements.txt
+```
+
+The modules and parameter names in `model.py` match the notebook, so weights trained in the notebook load into the scripts.
 
 ---
 
@@ -110,15 +117,55 @@ git clone <this-repo-url>
 cd <repo>
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-jupyter notebook DiT_transformer.ipynb
 ```
 
-Run the cells from top to bottom. MNIST is downloaded to `./data` automatically. Each training run writes checkpoints (`step_XXXXXX_model.pt`, `step_XXXXXX_opt.pt`) and sample grids (`step_XXXXXX_output.png`) to `runs/<random-run-name>/`.
+MNIST is downloaded to `./data` the first time you train.
 
-A CUDA GPU is strongly recommended: the full 20k-step run is impractically slow on CPU.
+### 1. Train (generate the weights)
+
+```bash
+python train.py                      # defaults = configuration in the table above
+python train.py --steps 5000         # shorter run
+python train.py --help               # all options (model size, lr, batch size, CFG drop, ...)
+```
+
+The run writes these files to `checkpoints/`:
+
+| File | Contents |
+|---|---|
+| `dit_mnist.pt` | final weights + model config (used by `sample.py`) |
+| `dit_stepXXXXXX.pt` | intermediate checkpoint every `--ckpt-every` steps (default 1,000; ~82 MB each) |
+| `samples_stepXXXXXX.png` | preview grid (8 per digit, guidance 3) at each checkpoint |
+| `loss.png` | training-loss curve |
+
+On a 4 GB RTX A1000 laptop GPU, training runs at about 4.8 steps/s with the default settings, so the full 20k steps take about 70 minutes.
+
+### 2. Inference (generate digits)
+
+```bash
+python sample.py --ckpt checkpoints/dit_mnist.pt                          # 8 of each digit → samples.png
+python sample.py --digits 3 7 --n 16 --guidance 5 --out sevens_threes.png
+python sample.py --guidance 1.0                                           # no guidance
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--digits` | which digits to generate | 0–9 |
+| `--n` | samples per digit (one row per digit) | 8 |
+| `--guidance` | CFG scale `w` | 3.0 |
+| `--steps` | Euler integration steps | 100 |
+
+### 3. Notebook
+
+To follow the derivation step by step, run [`DiT_transformer.ipynb`](DiT_transformer.ipynb) from top to bottom. The notebook writes its checkpoints and sample grids to `runs/<random-run-name>/`.
+
+### Notes on the scripts
+
+- With the linear schedule, the target vector field `(z − x_t)/(1 − t)` simplifies to `z − ε`. `flow.py` regresses on `z − ε` directly, which is numerically safer near `t = 1`.
+- At sampling time, the conditional and unconditional CFG predictions are computed in a single batched forward pass.
 
 ---
 
 ## Requirements
 
-Python 3.10+ and PyTorch ≥ 2.5 (the code uses `nn.Buffer` and `nn.RMSNorm`). See [`requirements.txt`](requirements.txt).
+Python 3.10+ and PyTorch ≥ 2.5 (the code uses `nn.Buffer` and `nn.RMSNorm`). A CUDA GPU is strongly recommended. See [`requirements.txt`](requirements.txt).
