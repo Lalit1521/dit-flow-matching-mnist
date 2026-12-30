@@ -1,0 +1,12 @@
+# Datasets and training outputs
+data/
+runs/
+*.pt
+*.pth
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
